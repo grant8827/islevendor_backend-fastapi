@@ -5,9 +5,11 @@ Run: venv/bin/python -m pytest tests"""
 import io
 from datetime import date, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
+from app.lib.document_type import looks_like
 from main import app
 
 client = TestClient(app)
@@ -135,7 +137,7 @@ def test_expired_document_still_wins_over_everything_else():
 
 
 def test_existing_callers_without_the_new_fields_behave_as_before():
-    r = verify("license", REGISTRATION, expected_name="Marcia Brown")
+    r = verify("registration", REGISTRATION, expected_name="Marcia Brown")
     assert r["status"] == "verified"
     assert r["plate_match"] is None
 
@@ -144,6 +146,61 @@ def test_unreadable_document_needs_review():
     blank = document([])
     r = verify("trn_card", blank, expected_trn="123456789")
     assert r["status"] == "needs_review"
+
+
+# ── The right kind of document ────────────────────────────────────────────
+
+FUTURE = fmt(date.today() + timedelta(days=300))
+LICENCE = document(["JAMAICA", "DRIVER'S LICENCE", "NAME: MARCIA BROWN", f"EXPIRY DATE {FUTURE}"])
+INSURANCE = document(["CERTIFICATE OF INSURANCE", "NAME OF INSURED: MARCIA BROWN", "REGISTRATION NO: PG 1234", f"EXPIRY DATE {FUTURE}"])
+PASSPORT = document(["JAMAICA PASSPORT", "NAME: MARCIA BROWN", f"EXPIRY DATE {FUTURE}"])
+GYM_CARD = document(["GYM MEMBERSHIP CARD", "NAME: MARCIA BROWN", f"EXPIRY DATE {FUTURE}"])
+
+
+@pytest.mark.parametrize(
+    "document_type,image", [("license", LICENCE), ("insurance", INSURANCE), ("photo_id", LICENCE), ("photo_id", PASSPORT)]
+)
+def test_the_right_document_is_verified(document_type, image):
+    r = verify(document_type, image, expected_name="Marcia Brown")
+    assert r["type_match"] is True
+    assert r["status"] == "verified", r
+
+
+@pytest.mark.parametrize(
+    "document_type,image",
+    [
+        ("license", GYM_CARD),
+        ("photo_id", GYM_CARD),
+        ("insurance", GYM_CARD),
+        ("license", REGISTRATION),
+        # Both are vehicle papers, and an insurance certificate prints the registration number.
+        ("registration", INSURANCE),
+    ],
+)
+def test_the_wrong_document_is_flagged(document_type, image):
+    r = verify(document_type, image, expected_name="Marcia Brown")
+    assert r["type_match"] is False
+    assert r["status"] == "details_mismatch"
+    assert any("doesn't look like" in p for p in r["problems"])
+
+
+def test_any_page_with_the_business_name_is_not_a_business_registration():
+    r = verify("business_registration", document(["SHOPPING LIST", "ISLAND GADGETS LIMITED", "EGGS MILK BREAD"]))
+    assert r["status"] == "details_mismatch"
+
+
+def test_a_missing_expiry_date_is_explained():
+    r = verify("license", document(["JAMAICA", "DRIVER'S LICENCE", "NAME: MARCIA BROWN"]), expected_name="Marcia Brown")
+    assert r["status"] == "needs_review"
+    assert r["problems"] == ["The expiry date couldn't be read"]
+
+
+def test_a_misread_letter_still_counts_as_the_right_document():
+    assert looks_like("license", "JAMAICA\nDR1VER\nDRIVFR’S LICENGE\nMARCIA BROWN") is True
+
+
+def test_too_little_text_is_not_called_the_wrong_document():
+    assert looks_like("license", "JAMA ~ x1") is None
 
 
 # ── Delivery photo ────────────────────────────────────────────────────────

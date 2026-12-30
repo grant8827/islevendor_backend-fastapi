@@ -16,6 +16,7 @@ from app.lib.document_fields import (
     text_name_score,
     trn_matches,
 )
+from app.lib.document_type import TYPE_NAMES, looks_like
 from app.lib.ocr_engine import extract_text
 
 router = APIRouter(prefix="/ocr", tags=["ocr"])
@@ -37,6 +38,9 @@ class DocumentCheckResult(BaseModel):
     # couldn't confidently find what it needed — not that it's fine.
     status: str
     document_type: DocumentType
+    # Whether the page has the wording this type of document carries; None if
+    # too little could be read to say. False is a details_mismatch.
+    type_match: Optional[bool] = None
     extracted_name: Optional[str] = None
     name_match: Optional[bool] = None
     name_match_score: Optional[float] = None
@@ -79,6 +83,8 @@ async def verify_document(
     """Reads an onboarding document via Tesseract and checks it against
     what the applicant told us:
 
+    - every type: the page has the wording that kind of document carries
+      (app/lib/document_type.py).
     - license / insurance / registration / photo_id: holder name and expiry
       date; with `expected_plate`, the vehicle's licence plate too.
     - trn_card: the TRN number (`expected_trn`) and the name.
@@ -101,6 +107,12 @@ async def verify_document(
         result.problems = ["No text could be read from the document"]
         return result
 
+    result.type_match = looks_like(document_type, text)
+    if result.type_match is False:
+        problems.append(f"This doesn't look like {TYPE_NAMES[document_type]}")
+    elif result.type_match is None:
+        problems.append("Too little could be read to tell what kind of document this is")
+
     found_everything = True
 
     if document_type in PERSONAL_DOCUMENTS:
@@ -114,6 +126,10 @@ async def verify_document(
             result.expiry_date = expiry.isoformat()
             result.is_expired = expiry < date.today()
         found_everything = extracted_name is not None and expiry is not None
+        if extracted_name is None:
+            problems.append("The name on the document couldn't be read")
+        if expiry is None:
+            problems.append("The expiry date couldn't be read")
         if expected_plate:
             result.plate_match = plate_found(expected_plate, text)
             if result.plate_match is False:
@@ -127,6 +143,8 @@ async def verify_document(
         result.name_match_score = _best_name_score(names, lambda n: text_name_score(n, text))
         result.name_match = (result.name_match_score or 0) >= settings.NAME_MATCH_THRESHOLD
         found_everything = result.trn_match is not None
+        if expected_trn and result.trn_match is None:
+            problems.append("The TRN on the card couldn't be read")
 
     elif document_type == "business_registration":
         result.name_match_score = _best_name_score(names, lambda n: text_name_score(n, text))
@@ -145,6 +163,8 @@ async def verify_document(
         result.name_match_score = _best_name_score(names, lambda n: text_name_score(n, text))
         result.name_match = (result.name_match_score or 0) >= settings.NAME_MATCH_THRESHOLD
         found_everything = issued is not None
+        if issued is None:
+            problems.append("The date it was issued couldn't be read")
 
     if result.name_match is False:
         problems.append("The name on the document doesn't match")
@@ -156,11 +176,11 @@ async def verify_document(
     elif result.is_stale:
         result.status = "stale"
         problems.insert(0, f"Issued {result.document_date}, more than {settings.PROOF_OF_ADDRESS_MAX_AGE_DAYS} days ago")
-    elif result.trn_match is False or result.plate_match is False or result.address_match is False:
+    elif result.type_match is False or result.trn_match is False or result.plate_match is False or result.address_match is False:
         result.status = "details_mismatch"
     elif result.name_match is False:
         result.status = "name_mismatch"
-    elif not found_everything or result.name_match is None:
+    elif not found_everything or result.name_match is None or result.type_match is None:
         result.status = "needs_review"
     else:
         result.status = "verified"

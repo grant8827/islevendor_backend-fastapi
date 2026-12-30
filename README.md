@@ -21,9 +21,13 @@ entered:
 | `business_registration` (COCJ) | warehouses | the business name |
 | `proof_of_address` | warehouses | issued within 90 days, the address (`expected_address`), the name |
 
+Every document is also checked for the wording that kind of document carries
+(`app/lib/document_type.py`), so a page that only has the right name on it isn't
+accepted. The wrong kind of document is a `details_mismatch`.
+
 `alternate_name` lets a business document be in the owner's name instead.
-It answers `verified`, `name_mismatch`, `details_mismatch` (TRN, plate or
-address), `expired`, `stale` (proof of address too old) or `needs_review`
+It answers `verified`, `name_mismatch`, `details_mismatch` (TRN, plate,
+address, or the wrong kind of document), `expired`, `stale` (proof of address too old) or `needs_review`
 (couldn't read it confidently — never a guessed pass), plus a plain-English
 `problems` list. backend-node blocks sign-up only on `expired` and `stale`
 and records the rest for an admin — see `backend-node/src/lib/ocrClient.ts`
